@@ -1,5 +1,6 @@
 import SafariServices
 import UIKit
+import UserNotifications
 import WebKit
 
 final class WebViewController: UIViewController {
@@ -19,7 +20,9 @@ final class WebViewController: UIViewController {
     private var errorDetailLabel: UILabel!
     private var isDarkMode: Bool = false
     private var hasFinishedInitialLoad: Bool = false
+    private var downloadDestinationURL: URL?
 
+    private let dailyReminderId = "coby_daily_reminder"
     private let lightBgColor = UIColor(red: 246 / 255, green: 244 / 255, blue: 236 / 255, alpha: 1) // #F6F4EC
     private let darkBgColor = UIColor(red: 22 / 255, green: 22 / 255, blue: 30 / 255, alpha: 1)     // #16161E
 
@@ -41,28 +44,50 @@ final class WebViewController: UIViewController {
 
     private func setupWebView() {
         let contentController = WKUserContentController()
-        contentController.add(WeakScriptMessageHandler(delegate: self), name: "cobyTheme")
+        let weakHandler = WeakScriptMessageHandler(delegate: self)
+        contentController.add(weakHandler, name: "cobyTheme")
+        contentController.add(weakHandler, name: "cobyHaptic")
+        contentController.add(weakHandler, name: "cobyNotify")
 
-        let themeObserverScript = """
+        // Mark native iOS environment before first paint (eliminates PWA banners, callouts, zoom)
+        let nativeInitScript = """
         (function() {
-          function notifyTheme() {
-            try {
-              var isDark = document.documentElement.classList.contains('dark');
-              window.webkit.messageHandlers.cobyTheme.postMessage({ dark: isDark });
-            } catch (e) {}
-          }
-          notifyTheme();
-          var observer = new MutationObserver(notifyTheme);
-          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
-          window.addEventListener('DOMContentLoaded', notifyTheme);
+          window.__COBY_NATIVE_IOS__ = true;
+          document.documentElement.classList.add('native-ios-app');
         })();
         """
-        let userScript = WKUserScript(
-            source: themeObserverScript,
-            injectionTime: .atDocumentEnd,
-            forMainFrameOnly: true
+        contentController.addUserScript(
+            WKUserScript(source: nativeInitScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
-        contentController.addUserScript(userScript)
+
+        // Sync dark/light theme, privacy blur flag, and lock viewport scale like a native mobile app
+        let themeObserverScript = """
+        (function() {
+          document.documentElement.classList.add('native-ios-app');
+          var meta = document.querySelector('meta[name="viewport"]');
+          if (meta) {
+            meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
+          }
+          function notifyState() {
+            try {
+              var isDark = document.documentElement.classList.contains('dark');
+              var privacyBlur = localStorage.getItem('coby-privacy-blur') === 'true';
+              window.webkit.messageHandlers.cobyTheme.postMessage({
+                dark: isDark,
+                privacyBlur: privacyBlur
+              });
+            } catch (e) {}
+          }
+          notifyState();
+          var observer = new MutationObserver(notifyState);
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+          window.addEventListener('storage', notifyState);
+          window.addEventListener('DOMContentLoaded', notifyState);
+        })();
+        """
+        contentController.addUserScript(
+            WKUserScript(source: themeObserverScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        )
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
@@ -76,13 +101,19 @@ final class WebViewController: UIViewController {
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
+        webView.allowsBackForwardNavigationGestures = false
+        webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.bounces = false
+        webView.scrollView.bouncesZoom = false
+        webView.scrollView.minimumZoomScale = 1.0
+        webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.scrollView.showsHorizontalScrollIndicator = false
+        webView.scrollView.showsVerticalScrollIndicator = false
 
         view.addSubview(webView)
         NSLayoutConstraint.activate([
@@ -237,6 +268,175 @@ final class WebViewController: UIViewController {
         setNeedsStatusBarAppearanceUpdate()
     }
 
+    private func triggerNativeHaptic(kind: String) {
+        switch kind {
+        case "medium":
+            let gen = UIImpactFeedbackGenerator(style: .medium)
+            gen.prepare()
+            gen.impactOccurred()
+        case "success":
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.success)
+        case "warning":
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.warning)
+        case "error":
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.error)
+        default:
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.prepare()
+            gen.impactOccurred()
+        }
+    }
+
+    private func handleNativeNotify(body: [String: Any]) {
+        guard let reqId = body["reqId"] as? String,
+              let action = body["action"] as? String else { return }
+
+        let center = UNUserNotificationCenter.current()
+        let lang = (body["lang"] as? String) ?? "vi"
+
+        switch action {
+        case "status":
+            center.getNotificationSettings { [weak self] settings in
+                center.getPendingNotificationRequests { requests in
+                    let perm = self?.mapAuthStatus(settings.authorizationStatus) ?? "default"
+                    let daily = requests.first(where: { $0.identifier == self?.dailyReminderId })
+                    var hour = 20
+                    if let calTrigger = daily?.trigger as? UNCalendarNotificationTrigger,
+                       let h = calTrigger.dateComponents.hour {
+                        hour = h
+                    }
+                    self?.resolveNativeNotify(reqId: reqId, payload: [
+                        "ok": true,
+                        "permission": perm,
+                        "subscribed": daily != nil && perm == "granted",
+                        "hour": hour,
+                    ])
+                }
+            }
+
+        case "enable":
+            let hour = (body["hour"] as? Int) ?? 20
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, error in
+                guard let self = self else { return }
+                if !granted {
+                    self.resolveNativeNotify(reqId: reqId, payload: [
+                        "ok": false,
+                        "permission": "denied",
+                        "subscribed": false,
+                        "error": error?.localizedDescription ?? "Quyền thông báo chưa được cấp trên iPhone.",
+                    ])
+                    return
+                }
+
+                center.removePendingNotificationRequests(withIdentifiers: [self.dailyReminderId])
+                let content = UNMutableNotificationContent()
+                content.title = lang == "en" ? "Coby Finance Reminder" : "Nhắc ghi sổ Coby Finance"
+                content.body = lang == "en"
+                    ? "Don't forget to log today's expenses and check your safe daily budget!"
+                    : "Đừng quên ghi lại chi tiêu hôm nay để mèo Coby cập nhật hạn mức an toàn nhé!"
+                content.sound = .default
+
+                var dateComponents = DateComponents()
+                dateComponents.hour = max(0, min(23, hour))
+                dateComponents.minute = 0
+
+                let trigger = UNCalendarNotificationTrigger(dateMatching: dateComponents, repeats: true)
+                let request = UNNotificationRequest(
+                    identifier: self.dailyReminderId,
+                    content: content,
+                    trigger: trigger
+                )
+                center.add(request) { addError in
+                    if let addError = addError {
+                        self.resolveNativeNotify(reqId: reqId, payload: [
+                            "ok": false,
+                            "permission": "granted",
+                            "subscribed": false,
+                            "error": addError.localizedDescription,
+                        ])
+                    } else {
+                        self.resolveNativeNotify(reqId: reqId, payload: [
+                            "ok": true,
+                            "permission": "granted",
+                            "subscribed": true,
+                            "hour": hour,
+                        ])
+                    }
+                }
+            }
+
+        case "disable":
+            center.removePendingNotificationRequests(withIdentifiers: [dailyReminderId])
+            resolveNativeNotify(reqId: reqId, payload: [
+                "ok": true,
+                "subscribed": false,
+            ])
+
+        case "test":
+            center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
+                guard let self = self else { return }
+                if !granted {
+                    self.resolveNativeNotify(reqId: reqId, payload: [
+                        "ok": false,
+                        "permission": "denied",
+                        "error": "Hãy bật quyền Thông báo cho Coby Finance trong Cài đặt iPhone.",
+                    ])
+                    return
+                }
+                let content = UNMutableNotificationContent()
+                content.title = "Coby Finance"
+                content.body = lang == "en"
+                    ? "Native iOS notifications are working great!"
+                    : "Thông báo iOS trên Coby Finance đã hoạt động!"
+                content.sound = .default
+
+                let trigger = UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+                let request = UNNotificationRequest(
+                    identifier: "coby_test_\(UUID().uuidString)",
+                    content: content,
+                    trigger: trigger
+                )
+                center.add(request) { addError in
+                    self.resolveNativeNotify(reqId: reqId, payload: [
+                        "ok": addError == nil,
+                        "permission": "granted",
+                        "error": addError?.localizedDescription ?? "",
+                    ])
+                }
+            }
+
+        default:
+            resolveNativeNotify(reqId: reqId, payload: ["ok": false, "error": "Unknown action"])
+        }
+    }
+
+    private func mapAuthStatus(_ status: UNAuthorizationStatus) -> String {
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            return "granted"
+        case .denied:
+            return "denied"
+        default:
+            return "default"
+        }
+    }
+
+    private func resolveNativeNotify(reqId: String, payload: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let js = "window.__cobyNativeNotifyResolve && window.__cobyNativeNotifyResolve['\(reqId)'] && window.__cobyNativeNotifyResolve['\(reqId)'](\(json));"
+            self.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
     private func isAllowedInAppHost(_ host: String) -> Bool {
         let lower = host.lowercased()
         if let baseHost = baseURL.host?.lowercased(), lower == baseHost || lower.hasSuffix(".\(baseHost)") {
@@ -263,11 +463,27 @@ extension WebViewController: WKScriptMessageHandler {
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == "cobyTheme",
-              let body = message.body as? [String: Any],
-              let dark = body["dark"] as? Bool else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.applyTheme(isDark: dark)
+        switch message.name {
+        case "cobyTheme":
+            guard let body = message.body as? [String: Any] else { return }
+            if let privacyBlur = body["privacyBlur"] as? Bool {
+                UserDefaults.standard.set(privacyBlur, forKey: "coby_privacy_blur")
+            }
+            if let dark = body["dark"] as? Bool {
+                DispatchQueue.main.async { [weak self] in
+                    self?.applyTheme(isDark: dark)
+                }
+            }
+        case "cobyHaptic":
+            let kind = (message.body as? [String: Any])?["kind"] as? String ?? "light"
+            DispatchQueue.main.async { [weak self] in
+                self?.triggerNativeHaptic(kind: kind)
+            }
+        case "cobyNotify":
+            guard let body = message.body as? [String: Any] else { return }
+            handleNativeNotify(body: body)
+        default:
+            break
         }
     }
 }
@@ -279,6 +495,11 @@ extension WebViewController: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
+
         guard let url = navigationAction.request.url else {
             decisionHandler(.allow)
             return
@@ -310,6 +531,26 @@ extension WebViewController: WKNavigationDelegate {
         decisionHandler(.allow)
     }
 
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = self
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         hasFinishedInitialLoad = true
         errorOverlay.isHidden = true
@@ -338,6 +579,36 @@ extension WebViewController: WKNavigationDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
+    }
+}
+
+// MARK: - WKDownloadDelegate (Native Share Sheet for CSV/JSON/ICS exports)
+extension WebViewController: WKDownloadDelegate {
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        let tempDir = FileManager.default.temporaryDirectory
+        let safeName = suggestedFilename.isEmpty ? "coby-export.dat" : suggestedFilename
+        let dest = tempDir.appendingPathComponent(safeName)
+        try? FileManager.default.removeItem(at: dest)
+        downloadDestinationURL = dest
+        completionHandler(dest)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let fileURL = downloadDestinationURL else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+            if let popover = activity.popoverPresentationController {
+                popover.sourceView = self.view
+                popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.midY, width: 1, height: 1)
+            }
+            self.present(activity, animated: true)
+        }
     }
 }
 

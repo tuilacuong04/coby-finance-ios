@@ -3,6 +3,7 @@ import UIKit
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private weak var webViewController: WebViewController?
+    private var privacyBlurView: UIVisualEffectView?
 
     func scene(
         _ scene: UIScene,
@@ -28,8 +29,29 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         handleIncomingURL(url)
     }
 
+    func sceneWillResignActive(_ scene: UIScene) {
+        guard UserDefaults.standard.bool(forKey: "coby_privacy_blur"),
+              let window = window,
+              privacyBlurView == nil else { return }
+
+        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        blur.frame = window.bounds
+        blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        window.addSubview(blur)
+        privacyBlurView = blur
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        guard let blur = privacyBlurView else { return }
+        UIView.animate(withDuration: 0.18, animations: {
+            blur.alpha = 0
+        }, completion: { _ in
+            blur.removeFromSuperview()
+        })
+        privacyBlurView = nil
+    }
+
     private func handleIncomingURL(_ url: URL) {
-        // Support cobyfinance:// deep links mapped to paths on the web app
         guard url.scheme?.lowercased() == "cobyfinance" else { return }
         let host = url.host ?? ""
         let path = url.path
