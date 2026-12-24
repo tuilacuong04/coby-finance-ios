@@ -1,0 +1,415 @@
+import SafariServices
+import UIKit
+import WebKit
+
+final class WebViewController: UIViewController {
+    private let baseURL: URL = {
+        if let raw = Bundle.main.object(forInfoDictionaryKey: "COBY_APP_URL") as? String,
+           let url = URL(string: raw),
+           url.scheme == "https" {
+            return url
+        }
+        return URL(string: "https://coby-finance.vercel.app")!
+    }()
+
+    private var webView: WKWebView!
+    private var splashView: UIView!
+    private var splashSpinner: UIActivityIndicatorView!
+    private var errorOverlay: UIView!
+    private var errorDetailLabel: UILabel!
+    private var isDarkMode: Bool = false
+    private var hasFinishedInitialLoad: Bool = false
+
+    private let lightBgColor = UIColor(red: 246 / 255, green: 244 / 255, blue: 236 / 255, alpha: 1) // #F6F4EC
+    private let darkBgColor = UIColor(red: 22 / 255, green: 22 / 255, blue: 30 / 255, alpha: 1)     // #16161E
+
+    override var preferredStatusBarStyle: UIStatusBarStyle {
+        isDarkMode ? .lightContent : .darkContent
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+
+        isDarkMode = traitCollection.userInterfaceStyle == .dark
+        view.backgroundColor = isDarkMode ? darkBgColor : lightBgColor
+
+        setupWebView()
+        setupSplashOverlay()
+        setupErrorOverlay()
+        loadInitialURL()
+    }
+
+    private func setupWebView() {
+        let contentController = WKUserContentController()
+        contentController.add(WeakScriptMessageHandler(delegate: self), name: "cobyTheme")
+
+        let themeObserverScript = """
+        (function() {
+          function notifyTheme() {
+            try {
+              var isDark = document.documentElement.classList.contains('dark');
+              window.webkit.messageHandlers.cobyTheme.postMessage({ dark: isDark });
+            } catch (e) {}
+          }
+          notifyTheme();
+          var observer = new MutationObserver(notifyTheme);
+          observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+          window.addEventListener('DOMContentLoaded', notifyTheme);
+        })();
+        """
+        let userScript = WKUserScript(
+            source: themeObserverScript,
+            injectionTime: .atDocumentEnd,
+            forMainFrameOnly: true
+        )
+        contentController.addUserScript(userScript)
+
+        let config = WKWebViewConfiguration()
+        config.userContentController = contentController
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.applicationNameForUserAgent = "CobyFinanceiOS/1.0"
+
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
+        webView.scrollView.showsHorizontalScrollIndicator = false
+
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ])
+    }
+
+    private func setupSplashOverlay() {
+        splashView = UIView()
+        splashView.translatesAutoresizingMaskIntoConstraints = false
+        splashView.backgroundColor = isDarkMode ? darkBgColor : lightBgColor
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = UILabel()
+        titleLabel.text = "Coby Finance"
+        titleLabel.font = .systemFont(ofSize: 22, weight: .bold)
+        titleLabel.textColor = isDarkMode ? .white : UIColor(red: 30 / 255, green: 41 / 255, blue: 59 / 255, alpha: 1)
+
+        splashSpinner = UIActivityIndicatorView(style: .medium)
+        splashSpinner.startAnimating()
+
+        stack.addArrangedSubview(titleLabel)
+        stack.addArrangedSubview(splashSpinner)
+        splashView.addSubview(stack)
+        view.addSubview(splashView)
+
+        NSLayoutConstraint.activate([
+            splashView.topAnchor.constraint(equalTo: view.topAnchor),
+            splashView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            splashView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            splashView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.centerXAnchor.constraint(equalTo: splashView.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: splashView.centerYAnchor),
+        ])
+    }
+
+    private func setupErrorOverlay() {
+        errorOverlay = UIView()
+        errorOverlay.translatesAutoresizingMaskIntoConstraints = false
+        errorOverlay.backgroundColor = isDarkMode ? darkBgColor : lightBgColor
+        errorOverlay.isHidden = true
+
+        let stack = UIStackView()
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = UIImageView(image: UIImage(systemName: "wifi.slash"))
+        icon.tintColor = .secondaryLabel
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 44),
+            icon.heightAnchor.constraint(equalToConstant: 44),
+        ])
+
+        let title = UILabel()
+        title.text = "Không thể kết nối Coby Finance"
+        title.font = .systemFont(ofSize: 18, weight: .semibold)
+        title.textAlignment = .center
+        title.numberOfLines = 0
+
+        errorDetailLabel = UILabel()
+        errorDetailLabel.text = "Vui lòng kiểm tra kết nối mạng và thử lại."
+        errorDetailLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        errorDetailLabel.textColor = .secondaryLabel
+        errorDetailLabel.textAlignment = .center
+        errorDetailLabel.numberOfLines = 0
+
+        let retryButton = UIButton(type: .system)
+        var config = UIButton.Configuration.filled()
+        config.title = "Thử lại"
+        config.cornerStyle = .capsule
+        config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 28, bottom: 10, trailing: 28)
+        retryButton.configuration = config
+        retryButton.addTarget(self, action: #selector(handleRetryTapped), for: .touchUpInside)
+
+        stack.addArrangedSubview(icon)
+        stack.addArrangedSubview(title)
+        stack.addArrangedSubview(errorDetailLabel)
+        stack.setCustomSpacing(20, after: errorDetailLabel)
+        stack.addArrangedSubview(retryButton)
+
+        errorOverlay.addSubview(stack)
+        view.addSubview(errorOverlay)
+
+        NSLayoutConstraint.activate([
+            errorOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            errorOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            errorOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            errorOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            stack.centerXAnchor.constraint(equalTo: errorOverlay.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: errorOverlay.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: errorOverlay.leadingAnchor, constant: 32),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: errorOverlay.trailingAnchor, constant: -32),
+        ])
+    }
+
+    private func loadInitialURL() {
+        errorOverlay.isHidden = true
+        var request = URLRequest(url: baseURL)
+        request.cachePolicy = .useProtocolCachePolicy
+        request.timeoutInterval = 30
+        webView.load(request)
+    }
+
+    func navigateToPath(_ path: String) {
+        let normalized = path.hasPrefix("/") ? path : "/\(path)"
+        guard let targetURL = URL(string: normalized, relativeTo: baseURL)?.absoluteURL else { return }
+        webView.load(URLRequest(url: targetURL))
+    }
+
+    @objc private func handleRetryTapped() {
+        errorOverlay.isHidden = true
+        splashView.alpha = 1
+        splashView.isHidden = false
+        splashSpinner.startAnimating()
+        if webView.url != nil {
+            webView.reload()
+        } else {
+            loadInitialURL()
+        }
+    }
+
+    private func hideSplash() {
+        guard !splashView.isHidden else { return }
+        UIView.animate(withDuration: 0.22) {
+            self.splashView.alpha = 0
+        } completion: { _ in
+            self.splashView.isHidden = true
+            self.splashSpinner.stopAnimating()
+        }
+    }
+
+    private func applyTheme(isDark: Bool) {
+        guard isDark != isDarkMode else { return }
+        isDarkMode = isDark
+        let bg = isDark ? darkBgColor : lightBgColor
+        view.backgroundColor = bg
+        splashView.backgroundColor = bg
+        errorOverlay.backgroundColor = bg
+        overrideUserInterfaceStyle = isDark ? .dark : .light
+        setNeedsStatusBarAppearanceUpdate()
+    }
+
+    private func isAllowedInAppHost(_ host: String) -> Bool {
+        let lower = host.lowercased()
+        if let baseHost = baseURL.host?.lowercased(), lower == baseHost || lower.hasSuffix(".\(baseHost)") {
+            return true
+        }
+        return lower.hasSuffix(".supabase.co")
+            || lower == "accounts.google.com"
+            || lower == "appleid.apple.com"
+    }
+
+    private func openExternally(_ url: URL) {
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            let safari = SFSafariViewController(url: url)
+            present(safari, animated: true)
+        } else if UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url)
+        }
+    }
+}
+
+// MARK: - WKScriptMessageHandler
+extension WebViewController: WKScriptMessageHandler {
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard message.name == "cobyTheme",
+              let body = message.body as? [String: Any],
+              let dark = body["dark"] as? Bool else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.applyTheme(isDark: dark)
+        }
+    }
+}
+
+// MARK: - WKNavigationDelegate
+extension WebViewController: WKNavigationDelegate {
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" || scheme == "blob" || scheme == "data" {
+            decisionHandler(.allow)
+            return
+        }
+
+        if scheme != "http" && scheme != "https" {
+            openExternally(url)
+            decisionHandler(.cancel)
+            return
+        }
+
+        if let host = url.host, isAllowedInAppHost(host) {
+            decisionHandler(.allow)
+            return
+        }
+
+        if navigationAction.navigationType == .linkActivated {
+            openExternally(url)
+            decisionHandler(.cancel)
+            return
+        }
+
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        hasFinishedInitialLoad = true
+        errorOverlay.isHidden = true
+        hideSplash()
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled { return }
+        if !hasFinishedInitialLoad {
+            errorDetailLabel.text = error.localizedDescription
+            errorOverlay.isHidden = false
+            hideSplash()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        if nsError.code == NSURLErrorCancelled { return }
+        if !hasFinishedInitialLoad {
+            errorDetailLabel.text = error.localizedDescription
+            errorOverlay.isHidden = false
+            hideSplash()
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        webView.reload()
+    }
+}
+
+// MARK: - WKUIDelegate
+extension WebViewController: WKUIDelegate {
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if let url = navigationAction.request.url {
+            if let host = url.host, isAllowedInAppHost(host) {
+                webView.load(navigationAction.request)
+            } else {
+                openExternally(url)
+            }
+        }
+        return nil
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping () -> Void
+    ) {
+        let alert = UIAlertController(title: "Coby Finance", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let alert = UIAlertController(title: "Coby Finance", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { _ in completionHandler(false) })
+        alert.addAction(UIAlertAction(title: "Đồng ý", style: .default) { _ in completionHandler(true) })
+        present(alert, animated: true)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping (String?) -> Void
+    ) {
+        let alert = UIAlertController(title: "Coby Finance", message: prompt, preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: "Hủy", style: .cancel) { _ in completionHandler(nil) })
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+            completionHandler(alert.textFields?.first?.text)
+        })
+        present(alert, animated: true)
+    }
+}
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    private weak var delegate: WKScriptMessageHandler?
+
+    init(delegate: WKScriptMessageHandler) {
+        self.delegate = delegate
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}

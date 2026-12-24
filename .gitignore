@@ -1,0 +1,6 @@
+.DS_Store
+/ios/*.xcodeproj
+/ios/build/
+/ios/*.ipa
+/ios/CobyFinance/Info.plist
+/ios/CobyFinance/Assets.xcassets/AppIcon.appiconset/AppIcon.png

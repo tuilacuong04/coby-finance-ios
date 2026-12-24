@@ -1,0 +1,143 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Marketing version (CFBundleShortVersionString)"
+        required: false
+        default: "1.0.0"
+      bundle_id:
+        description: "Bundle Identifier (can also be changed in ESign/KSign)"
+        required: false
+        default: "com.cobyfinance.app"
+      app_url:
+        description: "Web app URL loaded inside the iOS wrapper"
+        required: false
+        default: "https://coby-finance.vercel.app"
+      publish_release:
+        description: "Attach CobyFinance.ipa to a GitHub Release for direct iPhone download"
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "ios-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate 1024x1024 iOS AppIcon from assets/icon-512.png
+        run: |
+          sips -z 1024 1024 assets/icon-512.png \
+            --out ios/CobyFinance/Assets.xcassets/AppIcon.appiconset/AppIcon.png
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve build metadata
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VERSION="${GITHUB_REF_NAME#ios-v}"
+            TAG_NAME="${GITHUB_REF_NAME}"
+            PUBLISH="true"
+          else
+            VERSION="${{ inputs.app_version || '1.0.0' }}"
+            TAG_NAME="ios-v${VERSION}"
+            PUBLISH="${{ inputs.publish_release }}"
+          fi
+          BUNDLE_ID="${{ inputs.bundle_id || 'com.cobyfinance.app' }}"
+          APP_URL="${{ inputs.app_url || 'https://coby-finance.vercel.app' }}"
+          BUILD_NUM="${GITHUB_RUN_NUMBER}"
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "bundle_id=${BUNDLE_ID}" >> "$GITHUB_OUTPUT"
+          echo "app_url=${APP_URL}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure app URL in Info.plist
+        run: |
+          /usr/libexec/PlistBuddy -c "Set :COBY_APP_URL ${{ steps.meta.outputs.app_url }}" ios/CobyFinance/Info.plist
+
+      - name: Build unsigned Release iOS app
+        run: |
+          xcodebuild \
+            -project ios/CobyFinance.xcodeproj \
+            -scheme CobyFinance \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build/DerivedData \
+            PRODUCT_BUNDLE_IDENTIFIER="${{ steps.meta.outputs.bundle_id }}" \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_num }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned CobyFinance.ipa
+        run: |
+          APP_PATH="ios/build/DerivedData/Build/Products/Release-iphoneos/CobyFinance.app"
+          if [[ ! -d "$APP_PATH" ]]; then
+            echo "ERROR: Built app not found at $APP_PATH"
+            exit 1
+          fi
+
+          rm -rf ios/build/Payload ios/build/CobyFinance.ipa
+          mkdir -p ios/build/Payload
+          cp -R "$APP_PATH" ios/build/Payload/CobyFinance.app
+
+          # Ensure clean unsigned bundle for ESign / KSign / Feather / AltStore
+          rm -rf ios/build/Payload/CobyFinance.app/_CodeSignature
+          rm -f ios/build/Payload/CobyFinance.app/embedded.mobileprovision
+
+          (cd ios/build && zip -r -y CobyFinance.ipa Payload)
+
+          echo "Packaged IPA:"
+          ls -lh ios/build/CobyFinance.ipa
+          shasum -a 256 ios/build/CobyFinance.ipa
+
+      - name: Upload CobyFinance.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CobyFinance-iOS-IPA
+          path: ios/build/CobyFinance.ipa
+          retention-days: 90
+
+      - name: Publish GitHub Release with CobyFinance.ipa
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag_name }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          BUILD_NUM="${{ steps.meta.outputs.build_num }}"
+          NOTES="Unsigned iOS IPA build for **Coby Finance v${VERSION}** (build ${BUILD_NUM}).
+
+          ### Cài đặt bằng ESign / KSign / Feather / AltStore
+          1. Tải file \`CobyFinance.ipa\` bên dưới trực tiếp trên iPhone.
+          2. Mở **ESign** hoặc **KSign** → Nhập (Import) \`CobyFinance.ipa\`.
+          3. Ký bằng chứng chỉ cá nhân / enterprise của bạn và bấm **Cài đặt (Install)**."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ios/build/CobyFinance.ipa --clobber
+          else
+            gh release create "$TAG" ios/build/CobyFinance.ipa \
+              --title "Coby Finance iOS v${VERSION}" \
+              --notes "$NOTES"
+          fi

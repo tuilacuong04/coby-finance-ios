@@ -1,0 +1,78 @@
+name: CobyFinance
+options:
+  bundleIdPrefix: com.cobyfinance
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    ENABLE_BITCODE: NO
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+targets:
+  CobyFinance:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: CobyFinance
+        excludes:
+          - "**/*.md"
+    info:
+      path: CobyFinance/Info.plist
+      properties:
+        CFBundleDisplayName: Coby Finance
+        CFBundleName: CobyFinance
+        CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundlePackageType: APPL
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        LSRequiresIPhoneOS: true
+        COBY_APP_URL: "https://coby-finance.vercel.app"
+        UILaunchStoryboardName: LaunchScreen
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIViewControllerBasedStatusBarAppearance: true
+        NSCameraUsageDescription: "Coby Finance cần quyền Camera để chụp hóa đơn và quét giao dịch tự động (OCR)."
+        NSPhotoLibraryUsageDescription: "Coby Finance cần quyền Thư viện ảnh để chọn ảnh hóa đơn hoặc ảnh đại diện."
+        NSPhotoLibraryAddUsageDescription: "Coby Finance cần quyền lưu ảnh để xuất hình ảnh thống kê và hóa đơn."
+        NSMicrophoneUsageDescription: "Coby Finance cần quyền Micro để hỗ trợ nhập liệu giọng nói."
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.cobyfinance.app
+            CFBundleURLSchemes:
+              - cobyfinance
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.cobyfinance.app
+        PRODUCT_NAME: CobyFinance
+        INFOPLIST_FILE: CobyFinance/Info.plist
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
