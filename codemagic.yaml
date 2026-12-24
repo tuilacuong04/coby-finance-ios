@@ -48,16 +48,17 @@ workflows:
             exit 1
           fi
 
-          rm -rf ios/build/Payload ios/build/CobyFinance.ipa
-          mkdir -p ios/build/Payload
+          rm -rf ios/build/Payload ios/build/CobyFinance.ipa ios/build/CobyFinance-IPA ios/build/CobyFinance-IPA.zip
+          mkdir -p ios/build/Payload ios/build/CobyFinance-IPA
           cp -R "$APP_PATH" ios/build/Payload/CobyFinance.app
 
           # Clean unsigned IPA for ESign / KSign / Feather / AltStore
           rm -rf ios/build/Payload/CobyFinance.app/_CodeSignature
           rm -f ios/build/Payload/CobyFinance.app/embedded.mobileprovision
 
-          (cd ios/build && zip -r -y CobyFinance.ipa Payload)
-          ls -lh ios/build/CobyFinance.ipa
-          shasum -a 256 ios/build/CobyFinance.ipa
+          (cd ios/build && zip -r -y CobyFinance-IPA/CobyFinance.ipa Payload)
+          (cd ios/build && zip -r CobyFinance-IPA.zip CobyFinance-IPA)
+          ls -lh ios/build/CobyFinance-IPA/CobyFinance.ipa ios/build/CobyFinance-IPA.zip
+          shasum -a 256 ios/build/CobyFinance-IPA.zip
     artifacts:
-      - ios/build/CobyFinance.ipa
+      - ios/build/CobyFinance-IPA.zip
