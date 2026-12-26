@@ -70,3 +70,10 @@ workflows:
           shasum -a 256 ios/build/CobyFinance-IPA.zip
     artifacts:
       - ios/build/CobyFinance-IPA.zip
+    publishing:
+      email:
+        recipients:
+          - tuilacuong.04@gmail.com
+        notify:
+          success: true
+          failure: true

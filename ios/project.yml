@@ -61,6 +61,7 @@ targets:
         NSPhotoLibraryUsageDescription: "Coby Finance cần quyền Thư viện ảnh để chọn ảnh hóa đơn hoặc ảnh đại diện."
         NSPhotoLibraryAddUsageDescription: "Coby Finance cần quyền lưu ảnh để xuất hình ảnh thống kê và hóa đơn."
         NSMicrophoneUsageDescription: "Coby Finance cần quyền Micro để hỗ trợ nhập liệu giọng nói."
+        NSFaceIDUsageDescription: "Coby Finance sử dụng Face ID để mở khóa ứng dụng và bảo vệ dữ liệu tài chính của bạn."
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLName: com.cobyfinance.app

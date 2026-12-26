@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SafariServices
 import UIKit
 import UserNotifications
@@ -48,25 +49,59 @@ final class WebViewController: UIViewController {
         contentController.add(weakHandler, name: "cobyTheme")
         contentController.add(weakHandler, name: "cobyHaptic")
         contentController.add(weakHandler, name: "cobyNotify")
+        contentController.add(weakHandler, name: "cobyBiometric")
+        contentController.add(weakHandler, name: "cobyReady")
 
-        // Mark native iOS environment before first paint (eliminates PWA banners, callouts, zoom)
+        // Mark native iOS environment + block pinch/double-tap zoom before first paint
         let nativeInitScript = """
         (function() {
           window.__COBY_NATIVE_IOS__ = true;
           document.documentElement.classList.add('native-ios-app');
+
+          // Hard-lock pinch & gesture zoom inside WKWebView
+          ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(evt) {
+            document.addEventListener(evt, function(e) { e.preventDefault(); }, { passive: false });
+          });
+          document.addEventListener('touchmove', function(e) {
+            if (e.touches && e.touches.length > 1) {
+              e.preventDefault();
+            }
+          }, { passive: false });
+          var lastTouchEnd = 0;
+          document.addEventListener('touchend', function(e) {
+            var now = Date.now();
+            if (now - lastTouchEnd <= 280) {
+              var tag = e.target && e.target.tagName;
+              if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'BUTTON') {
+                e.preventDefault();
+              }
+            }
+            lastTouchEnd = now;
+          }, { passive: false });
+
+          function notifyReady() {
+            try {
+              window.webkit.messageHandlers.cobyReady.postMessage({ ready: true });
+            } catch (e) {}
+          }
+          if (document.readyState === 'interactive' || document.readyState === 'complete') {
+            notifyReady();
+          } else {
+            document.addEventListener('DOMContentLoaded', notifyReady, { once: true });
+          }
         })();
         """
         contentController.addUserScript(
             WKUserScript(source: nativeInitScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
 
-        // Sync dark/light theme, privacy blur flag, and lock viewport scale like a native mobile app
+        // Sync dark/light theme, privacy blur flag, and enforce strict viewport scale
         let themeObserverScript = """
         (function() {
           document.documentElement.classList.add('native-ios-app');
           var meta = document.querySelector('meta[name="viewport"]');
           if (meta) {
-            meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover');
+            meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover');
           }
           function notifyState() {
             try {
@@ -105,12 +140,14 @@ final class WebViewController: UIViewController {
         webView.allowsLinkPreview = false
         webView.isOpaque = false
         webView.backgroundColor = .clear
+        webView.scrollView.delegate = self
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.bounces = false
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
         webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.zoomScale = 1.0
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.scrollView.showsHorizontalScrollIndicator = false
         webView.scrollView.showsVerticalScrollIndicator = false
@@ -225,7 +262,7 @@ final class WebViewController: UIViewController {
         errorOverlay.isHidden = true
         var request = URLRequest(url: baseURL)
         request.cachePolicy = .useProtocolCachePolicy
-        request.timeoutInterval = 30
+        request.timeoutInterval = 20
         webView.load(request)
     }
 
@@ -249,7 +286,7 @@ final class WebViewController: UIViewController {
 
     private func hideSplash() {
         guard !splashView.isHidden else { return }
-        UIView.animate(withDuration: 0.22) {
+        UIView.animate(withDuration: 0.16) {
             self.splashView.alpha = 0
         } completion: { _ in
             self.splashView.isHidden = true
@@ -293,6 +330,79 @@ final class WebViewController: UIViewController {
         }
     }
 
+    // MARK: - Native Face ID / Touch ID (LocalAuthentication)
+    private func handleNativeBiometric(body: [String: Any]) {
+        guard let reqId = body["reqId"] as? String,
+              let action = body["action"] as? String else { return }
+
+        let context = LAContext()
+        var authError: NSError?
+
+        switch action {
+        case "isSupported":
+            let canBiometrics = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
+            let canDeviceAuth = canBiometrics || context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil)
+            let bioType: String
+            switch context.biometryType {
+            case .faceID:
+                bioType = "faceID"
+            case .touchID:
+                bioType = "touchID"
+            default:
+                bioType = canDeviceAuth ? "faceID" : "none"
+            }
+            resolveNativeBiometric(reqId: reqId, payload: [
+                "ok": true,
+                "supported": canDeviceAuth,
+                "biometryType": bioType,
+            ])
+
+        case "authenticate":
+            let reason = (body["reason"] as? String) ?? "Mở khóa Coby Finance bằng Face ID"
+            let policy: LAPolicy = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &authError)
+                ? .deviceOwnerAuthenticationWithBiometrics
+                : .deviceOwnerAuthentication
+
+            guard context.canEvaluatePolicy(policy, error: &authError) else {
+                resolveNativeBiometric(reqId: reqId, payload: [
+                    "ok": false,
+                    "error": "unsupported",
+                ])
+                return
+            }
+
+            context.localizedFallbackTitle = "Dùng mã PIN"
+            context.evaluatePolicy(policy, localizedReason: reason) { [weak self] success, evalError in
+                if success {
+                    self?.resolveNativeBiometric(reqId: reqId, payload: ["ok": true])
+                } else {
+                    let laCode = (evalError as? LAError)?.code
+                    let errKey = (laCode == .userCancel || laCode == .systemCancel || laCode == .appCancel)
+                        ? "cancelled"
+                        : "failed"
+                    self?.resolveNativeBiometric(reqId: reqId, payload: [
+                        "ok": false,
+                        "error": errKey,
+                    ])
+                }
+            }
+
+        default:
+            resolveNativeBiometric(reqId: reqId, payload: ["ok": false, "error": "unknown_action"])
+        }
+    }
+
+    private func resolveNativeBiometric(reqId: String, payload: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self,
+                  let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let json = String(data: data, encoding: .utf8) else { return }
+            let js = "window.__cobyNativeBioResolve && window.__cobyNativeBioResolve['\(reqId)'] && window.__cobyNativeBioResolve['\(reqId)'](\(json));"
+            self.webView.evaluateJavaScript(js, completionHandler: nil)
+        }
+    }
+
+    // MARK: - Native Local Notifications (UNUserNotificationCenter)
     private func handleNativeNotify(body: [String: Any]) {
         guard let reqId = body["reqId"] as? String,
               let action = body["action"] as? String else { return }
@@ -457,6 +567,13 @@ final class WebViewController: UIViewController {
     }
 }
 
+// MARK: - UIScrollViewDelegate (Hard-lock zoom to 1.0 like a native iOS app)
+extension WebViewController: UIScrollViewDelegate {
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        nil
+    }
+}
+
 // MARK: - WKScriptMessageHandler
 extension WebViewController: WKScriptMessageHandler {
     func userContentController(
@@ -464,6 +581,12 @@ extension WebViewController: WKScriptMessageHandler {
         didReceive message: WKScriptMessage
     ) {
         switch message.name {
+        case "cobyReady":
+            DispatchQueue.main.async { [weak self] in
+                self?.hasFinishedInitialLoad = true
+                self?.errorOverlay.isHidden = true
+                self?.hideSplash()
+            }
         case "cobyTheme":
             guard let body = message.body as? [String: Any] else { return }
             if let privacyBlur = body["privacyBlur"] as? Bool {
@@ -482,6 +605,9 @@ extension WebViewController: WKScriptMessageHandler {
         case "cobyNotify":
             guard let body = message.body as? [String: Any] else { return }
             handleNativeNotify(body: body)
+        case "cobyBiometric":
+            guard let body = message.body as? [String: Any] else { return }
+            handleNativeBiometric(body: body)
         default:
             break
         }
@@ -549,6 +675,14 @@ extension WebViewController: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // Fast reveal once initial HTML commits (prevents waiting on slow external fonts)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self, self.errorOverlay.isHidden else { return }
+            self.hideSplash()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
