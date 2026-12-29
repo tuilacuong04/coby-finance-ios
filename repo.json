@@ -1,0 +1,32 @@
+{
+  "name": "Coby Finance Repo",
+  "identifier": "com.cobyfinance.repo",
+  "subtitle": "Coby Finance iOS Official Sideload Source",
+  "description": "Nguồn cài đặt và cập nhật Coby Finance trực tiếp cho KSign, ESign, Feather, AltStore và SideStore.",
+  "iconURL": "https://raw.githubusercontent.com/tuilacuong04/coby-finance-ios/main/assets/icon-512.png",
+  "website": "https://coby-finance.vercel.app",
+  "tintColor": "1D1A18",
+  "apps": [
+    {
+      "name": "Coby Finance",
+      "bundleIdentifier": "com.cobyfinance.app",
+      "developerName": "tuilacuong04",
+      "iconURL": "https://raw.githubusercontent.com/tuilacuong04/coby-finance-ios/main/assets/icon-512.png",
+      "localizedDescription": "Coby Finance — Quản lý chi tiêu, lịch tài chính cá nhân, sổ tay ghi chú lò xo kẻ ngang, quét hóa đơn OCR và trợ lý AI Gemini cùng mèo Coby.",
+      "subtitle": "Sổ lịch tài chính & ghi chú cá nhân cùng mèo Coby",
+      "tintColor": "1D1A18",
+      "category": "utilities",
+      "versions": [
+        {
+          "downloadURL": "https://github.com/tuilacuong04/coby-finance-ios/releases/latest/download/CobyFinance.ipa",
+          "size": 1500000,
+          "version": "1.0.0",
+          "buildVersion": "1",
+          "date": "2026-12-29T09:00:00Z",
+          "localizedDescription": "Coby Finance iOS — Bản dựng native Swift hỗ trợ Face ID, thông báo iOS gốc, Taptic Engine, ẩn scrollbar và giao diện sổ tay Tudoo.",
+          "minOSVersion": "15.0"
+        }
+      ]
+    }
+  ]
+}
