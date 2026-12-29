@@ -52,11 +52,22 @@ final class WebViewController: UIViewController {
         contentController.add(weakHandler, name: "cobyBiometric")
         contentController.add(weakHandler, name: "cobyReady")
 
-        // Mark native iOS environment + block pinch/double-tap zoom before first paint
+        // Mark native iOS environment + hide scrollbars + block pinch/double-tap zoom before first paint
         let nativeInitScript = """
         (function() {
           window.__COBY_NATIVE_IOS__ = true;
           document.documentElement.classList.add('native-ios-app');
+
+          // Hide all web scrollbars across html, body, and nested scrollable containers
+          (function injectNoScrollbarStyle() {
+            if (document.getElementById('coby-hide-scrollbars')) return;
+            var style = document.createElement('style');
+            style.id = 'coby-hide-scrollbars';
+            style.textContent =
+              'html, body, * { scrollbar-width: none !important; -ms-overflow-style: none !important; } ' +
+              'html::-webkit-scrollbar, body::-webkit-scrollbar, *::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; background: transparent !important; }';
+            (document.head || document.documentElement).appendChild(style);
+          })();
 
           // Hard-lock pinch & gesture zoom inside WKWebView
           ['gesturestart', 'gesturechange', 'gestureend'].forEach(function(evt) {
