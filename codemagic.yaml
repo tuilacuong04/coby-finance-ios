@@ -13,6 +13,8 @@ workflows:
       cancel_previous_builds: true
     environment:
       xcode: latest
+      groups:
+        - CobyFinance
       vars:
         APP_VERSION: "1.0.0"
         BUNDLE_ID: "com.cobyfinance.app"
