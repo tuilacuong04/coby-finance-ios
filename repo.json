@@ -16,14 +16,19 @@
       "subtitle": "Sổ lịch tài chính & ghi chú cá nhân cùng mèo Coby",
       "tintColor": "1D1A18",
       "category": "utilities",
+      "version": "1.0.0",
+      "versionDate": "2026-12-29T16:41:00Z",
+      "versionDescription": "Coby Finance iOS v1.0.0 (build 5) — Bản dựng native Swift không ký (unsigned) từ Codemagic cho KSign, ESign, Feather và AltStore.",
+      "downloadURL": "https://raw.githubusercontent.com/tuilacuong04/coby-finance-ios/main/dist/CobyFinance.ipa",
+      "size": 3158301,
       "versions": [
         {
-          "downloadURL": "https://github.com/tuilacuong04/coby-finance-ios/releases/latest/download/CobyFinance.ipa",
-          "size": 1500000,
+          "downloadURL": "https://raw.githubusercontent.com/tuilacuong04/coby-finance-ios/main/dist/CobyFinance.ipa",
+          "size": 3158301,
           "version": "1.0.0",
-          "buildVersion": "1",
-          "date": "2026-12-29T09:00:00Z",
-          "localizedDescription": "Coby Finance iOS — Bản dựng native Swift hỗ trợ Face ID, thông báo iOS gốc, Taptic Engine, ẩn scrollbar và giao diện sổ tay Tudoo.",
+          "buildVersion": "5",
+          "date": "2026-12-29T16:41:00Z",
+          "localizedDescription": "Coby Finance iOS v1.0.0 (build 5) — Bản dựng native Swift không ký (unsigned) từ Codemagic cho KSign, ESign, Feather và AltStore.",
           "minOSVersion": "15.0"
         }
       ]
