@@ -68,6 +68,30 @@ workflows:
           (cd ios/build && zip -r CobyFinance-IPA.zip CobyFinance-IPA)
           ls -lh ios/build/CobyFinance-IPA/CobyFinance.ipa ios/build/CobyFinance-IPA.zip
           shasum -a 256 ios/build/CobyFinance-IPA.zip
+      - name: Publish CobyFinance.ipa to GitHub Releases (for ESign/KSign Source)
+        script: |
+          if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+            echo "Skipping GitHub Release upload (set GITHUB_TOKEN in Codemagic env vars to enable 1-tap ESign/KSign source updates)."
+            exit 0
+          fi
+
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+
+          export GH_TOKEN="${GITHUB_TOKEN}"
+          BUILD_NUM="${PROJECT_BUILD_NUMBER:-1}"
+          TAG="ios-v${APP_VERSION}.${BUILD_NUM}"
+          NOTES="Coby Finance iOS v${APP_VERSION} (build ${BUILD_NUM}) — Bản dựng native Swift tự động từ Codemagic cho ESign / KSign / Feather / AltStore."
+
+          if gh release view "$TAG" -R tuilacuong04/coby-finance-ios >/dev/null 2>&1; then
+            gh release upload "$TAG" ios/build/CobyFinance-IPA/CobyFinance.ipa -R tuilacuong04/coby-finance-ios --clobber
+          else
+            gh release create "$TAG" ios/build/CobyFinance-IPA/CobyFinance.ipa \
+              -R tuilacuong04/coby-finance-ios \
+              --title "Coby Finance iOS v${APP_VERSION}.${BUILD_NUM}" \
+              --notes "$NOTES"
+          fi
     artifacts:
       - ios/build/CobyFinance-IPA.zip
     publishing:
